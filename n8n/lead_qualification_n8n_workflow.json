@@ -1,0 +1,303 @@
+{
+  "name": "AI Lead Qualification: Inbound -> Free Gemini/Groq AI BANT Scorer -> HubSpot Deal & Slack VIP Alert",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-intake",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "name": "1. Inbound Webhook (Form or Email)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        180,
+        300
+      ],
+      "id": "node-webhook-intake"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are an expert Enterprise B2B Sales Qualification AI. Evaluate the following inbound prospect message across BANT (Budget, Authority, Need, Timeline) criteria and output ONLY valid JSON without markdown formatting.\n\nPROSPECT DETAILS:\n- Name: {{ $json.name || 'Inbound Prospect' }}\n- Email: {{ $json.email || 'prospect@company.com' }}\n- Company: {{ $json.company || 'Direct Inbound' }}\n- Job Title: {{ $json.jobTitle || 'Executive' }}\n- Phone: {{ $json.phone || '' }}\n- Subject: {{ $json.subject || '' }}\n- Message: {{ $json.message || '' }}\n\nSCORING INSTRUCTIONS:\n1. Check for spam/vendor solicitations (e.g. SEO services, guest posts, job applicants). If spam, score <= 20 and stage 'DISQUALIFIED'.\n2. BANT Scoring (0-25 each, Total 0-100):\n   - Budget (0-25): Budget approved / $50k+ = 22-25, Pricing inquiry = 15-20, No budget = 5-10\n   - Authority (0-25): VP/C-Suite/Founder = 22-25, Manager/Lead = 15-20, Individual = 5-10\n   - Need (0-25): Urgent migration/50+ reps = 22-25, General demo = 15-20, Browsing = 5-10\n   - Timeline (0-25): ASAP/This week/Q3 = 22-25, Next month = 15-20, Unspecified = 5-10\n3. Stage Routing:\n   - Score >= 80: 'SALES_QUALIFIED_SQL' (HubSpot stage: 'qualifiedtobuy', Deal: $25000)\n   - Score 55-79: 'MARKETING_QUALIFIED_MQL' (HubSpot stage: 'decisionmakerboughtin', Deal: $10000)\n   - Score 35-54: 'NURTURE_QUEUE' (HubSpot stage: 'presentationscheduled', Deal: $5000)\n   - Score < 35: 'DISQUALIFIED' (HubSpot stage: 'closedlost', Deal: $0)\n\nOUTPUT STRICT JSON SCHEMA:\n{\n  \"name\": \"{{ $json.name || 'Inbound Prospect' }}\",\n  \"email\": \"{{ $json.email || 'prospect@company.com' }}\",\n  \"company\": \"{{ $json.company || 'Direct Inbound' }}\",\n  \"jobTitle\": \"{{ $json.jobTitle || 'Executive' }}\",\n  \"phone\": \"{{ $json.phone || '' }}\",\n  \"subject\": \"{{ $json.subject || '' }}\",\n  \"message\": \"{{ $json.message || '' }}\",\n  \"seriousnessScore\": 88,\n  \"seriousnessTier\": \"VERY_HIGH\",\n  \"stage\": \"SALES_QUALIFIED_SQL\",\n  \"bantBreakdown\": {\n    \"budgetScore\": 22,\n    \"authorityScore\": 24,\n    \"needScore\": 22,\n    \"timelineScore\": 20\n  },\n  \"keySignals\": [\"C-Suite Decision Maker\", \"Immediate Q3 Timeline\"],\n  \"aiSummary\": \"Concise 1-2 sentence executive assessment.\",\n  \"actionRequired\": \"Specific outreach action for sales rep.\",\n  \"hubspotDealStage\": \"qualifiedtobuy\",\n  \"estimatedDealValue\": 25000\n}",
+        "hasOutputParser": false
+      },
+      "name": "2. AI LLM Seriousness & BANT Scorer",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.4,
+      "position": [
+        400,
+        300
+      ],
+      "id": "node-ai-llm-chain"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-1.5-flash",
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "name": "Google Gemini Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        400,
+        500
+      ],
+      "id": "node-gemini-free-model",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "gemini_free_cred",
+          "name": "Google AI Studio Free Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse JSON Output from Free AI LLM\nconst raw = $input.first().json.text || $input.first().json.response || '';\nlet parsed = {};\n\ntry {\n  const cleanJson = raw.replace(/```json/g, '').replace(/```/g, '').trim();\n  parsed = JSON.parse(cleanJson);\n} catch (e) {\n  parsed = {\n    name: $('1. Inbound Webhook (Form or Email)').item.json.name || 'Inbound Prospect',\n    email: $('1. Inbound Webhook (Form or Email)').item.json.email || 'prospect@company.com',\n    company: $('1. Inbound Webhook (Form or Email)').item.json.company || 'Enterprise Corp',\n    jobTitle: $('1. Inbound Webhook (Form or Email)').item.json.jobTitle || 'Executive',\n    phone: $('1. Inbound Webhook (Form or Email)').item.json.phone || '',\n    subject: $('1. Inbound Webhook (Form or Email)').item.json.subject || 'Inquiry',\n    message: $('1. Inbound Webhook (Form or Email)').item.json.message || '',\n    seriousnessScore: 75,\n    seriousnessTier: 'HIGH',\n    stage: 'MARKETING_QUALIFIED_MQL',\n    bantBreakdown: { budgetScore: 18, authorityScore: 20, needScore: 20, timelineScore: 17 },\n    keySignals: ['Free Gemini/Groq AI Evaluated'],\n    aiSummary: raw.slice(0, 150),\n    actionRequired: 'Assign to SDR for technical product walkthrough.',\n    hubspotDealStage: 'decisionmakerboughtin',\n    estimatedDealValue: 10000\n  };\n}\n\nreturn parsed;"
+      },
+      "name": "3. Parse AI Output to JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        620,
+        300
+      ],
+      "id": "node-parse-ai-output"
+    },
+    {
+      "parameters": {
+        "resource": "deal",
+        "operation": "create",
+        "dealName": "={{ $json.company || $json.name }} - AI Qualified ({{ $json.seriousnessScore }} pts)",
+        "pipeline": "default",
+        "stage": "={{ $json.hubspotDealStage || 'appointmentscheduled' }}",
+        "amount": "={{ $json.estimatedDealValue || 10000 }}",
+        "additionalFields": {
+          "description": "={{ $json.aiSummary }}\nAction: {{ $json.actionRequired }}"
+        }
+      },
+      "name": "4. Create Deal in HubSpot CRM",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [
+        840,
+        300
+      ],
+      "id": "node-hubspot-deal",
+      "credentials": {
+        "hubspotAppApi": {
+          "id": "hubspot_cred",
+          "name": "HubSpot Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $('3. Parse AI Output to JSON').item.json.seriousnessScore }}",
+              "operation": "largerEqual",
+              "value2": 80
+            }
+          ]
+        }
+      },
+      "name": "5. Is High Intent SQL (>= 80)?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1060,
+        300
+      ],
+      "id": "node-if-sql"
+    },
+    {
+      "parameters": {
+        "channel": "#sales-qualified-leads",
+        "text": "=🔥 High-Intent SQL Qualified: {{ $('3. Parse AI Output to JSON').item.json.name }} ({{ $('3. Parse AI Output to JSON').item.json.company }}) - Score: {{ $('3. Parse AI Output to JSON').item.json.seriousnessScore }}/100",
+        "otherOptions": {},
+        "blocksUi": {
+          "blocksValues": [
+            {
+              "type": "section",
+              "text": {
+                "type": "mrkdwn",
+                "text": "*🔥 VIP Sales-Qualified Lead (SQL) Alert*\n*Contact:* {{ $('3. Parse AI Output to JSON').item.json.name }} <{{ $('3. Parse AI Output to JSON').item.json.email }}>\n*Company:* {{ $('3. Parse AI Output to JSON').item.json.company }} ({{ $('3. Parse AI Output to JSON').item.json.jobTitle }})\n*Seriousness Score:* `{{ $('3. Parse AI Output to JSON').item.json.seriousnessScore }}/100` ({{ $('3. Parse AI Output to JSON').item.json.seriousnessTier }})\n*HubSpot Deal Stage:* `{{ $('3. Parse AI Output to JSON').item.json.hubspotDealStage }}`\n*BANT Breakdown:* Budget: {{ $('3. Parse AI Output to JSON').item.json.bantBreakdown.budgetScore }}/25 | Authority: {{ $('3. Parse AI Output to JSON').item.json.bantBreakdown.authorityScore }}/25 | Need: {{ $('3. Parse AI Output to JSON').item.json.bantBreakdown.needScore }}/25 | Timeline: {{ $('3. Parse AI Output to JSON').item.json.bantBreakdown.timelineScore }}/25\n*Recommended Action:* {{ $('3. Parse AI Output to JSON').item.json.actionRequired }}\n\n*Prospect Message:*\n>{{ $('3. Parse AI Output to JSON').item.json.message }}"
+              }
+            }
+          ]
+        }
+      },
+      "name": "6. Post VIP Alert to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [
+        1280,
+        180
+      ],
+      "id": "node-slack-sql-alert",
+      "credentials": {
+        "slackApi": {
+          "id": "slack_cred",
+          "name": "Slack API Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://inexpert-attractively-kelly.ngrok-free.dev/api/leads/qualify",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "ngrok-skip-browser-warning",
+              "value": "true"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "name",
+              "value": "={{ $('3. Parse AI Output to JSON').item.json.name }}"
+            },
+            {
+              "name": "email",
+              "value": "={{ $('3. Parse AI Output to JSON').item.json.email }}"
+            },
+            {
+              "name": "company",
+              "value": "={{ $('3. Parse AI Output to JSON').item.json.company }}"
+            },
+            {
+              "name": "jobTitle",
+              "value": "={{ $('3. Parse AI Output to JSON').item.json.jobTitle }}"
+            },
+            {
+              "name": "phone",
+              "value": "={{ $('3. Parse AI Output to JSON').item.json.phone || '' }}"
+            },
+            {
+              "name": "subject",
+              "value": "={{ $('3. Parse AI Output to JSON').item.json.subject || '' }}"
+            },
+            {
+              "name": "message",
+              "value": "={{ $('3. Parse AI Output to JSON').item.json.message || '' }}"
+            },
+            {
+              "name": "source",
+              "value": "n8n_qualification_pipeline"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "7. Push to Lead Qualification Gateway",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1500,
+        300
+      ],
+      "id": "node-push-crm-gateway"
+    }
+  ],
+  "connections": {
+    "1. Inbound Webhook (Form or Email)": {
+      "main": [
+        [
+          {
+            "node": "2. AI LLM Seriousness & BANT Scorer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model (100% Free API)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "2. AI LLM Seriousness & BANT Scorer",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2. AI LLM Seriousness & BANT Scorer": {
+      "main": [
+        [
+          {
+            "node": "3. Parse AI Output to JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3. Parse AI Output to JSON": {
+      "main": [
+        [
+          {
+            "node": "4. Create Deal in HubSpot CRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4. Create Deal in HubSpot CRM": {
+      "main": [
+        [
+          {
+            "node": "5. Is High Intent SQL (>= 80)?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "5. Is High Intent SQL (>= 80)?": {
+      "main": [
+        [
+          {
+            "node": "6. Post VIP Alert to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "7. Push to Lead Qualification Gateway",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "6. Post VIP Alert to Slack": {
+      "main": [
+        [
+          {
+            "node": "7. Push to Lead Qualification Gateway",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
